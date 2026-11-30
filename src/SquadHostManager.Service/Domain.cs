@@ -19,6 +19,9 @@ public sealed class PoolState
     public Dictionary<string,BudgetPolicy> Budgets { get; set; }=[];
 
     public List<CostParticipation> CostEvents { get; set; } = [];
+    public DateTimeOffset? OrderSentAt {get;set;}
+    public string? OrderOwnerId {get;set;}
+    public CherryLease? Lease { get; set; }
     public int CpuCapacity { get; set; } = 16;
     public HostStartupView? Startup { get; set; }
     public List<RentalRecord> Rentals { get; set; } = [];
@@ -71,8 +74,19 @@ public sealed class Instance
     public string Mods { get; set; } = "";
     public int MaxPlayers { get; set; }
 }
+public sealed class CherryLease
+{
+    public required string HostId {get;init;}
+    public required string OwnerId {get;init;}
+    public DateTimeOffset End {get;set;}
+    public bool GameStartAttempted {get;set;}
+    public bool Warned {get;set;}
+    public DateTimeOffset? RetryAfter {get;set;}
+    public bool Closing {get;set;}
+}
 public sealed class Operation
 {
+    public bool SkipArchive {get;set;}
     public bool UpdateGame {get;set;}=true;
     public string? ExpectedHostId {get;set;}
     public string? RenterName { get; set; }

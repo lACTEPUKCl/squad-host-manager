@@ -100,6 +100,7 @@ api.MapPost("/respawn/token",(RespawnTokenRequest r,HttpContext c,PoolCoordinato
 api.MapPost("/respawn/rent",(RespawnRentRequest r,HttpContext c,HostingPools pools,RespawnHost respawn)=>pools.Request(Current(c),r.RequestId).StartRespawn(Current(c),r,respawn,c.RequestAborted));
 api.MapGet("/pool", async (HttpContext c, PoolCoordinator pool) => { if (c.Request.Query["refresh"] == "true") { try { await pool.Reconcile(c.RequestAborted); } catch (Exception) when (!c.RequestAborted.IsCancellationRequested) { } } return pool.Snapshot(Current(c)); });
 api.MapPost("/admin/retry-installations",(HttpContext c,PoolCoordinator pool)=>pool.RetryFailedInstallations(Current(c)));
+api.MapPost("/lease/extend",(ExtendLeaseRequest r,HttpContext c,HostingPools pools)=>pools.Get("cherry").ExtendLease(Current(c),r));
 api.MapPost("/rent", async (RentHostRequest r, HostingPools pools,HttpContext c) => Results.Accepted(value:await pools.Request(Current(c),r.RequestId).RentHost(Current(c),r,c.RequestAborted)));
 api.MapGet("/locations", (RentalCatalog catalog, HttpContext c) => catalog.Read(c.RequestAborted));
 api.MapGet("/location", (Store store,IConfiguration config) => new RentalLocationRequest(store.Load<string>("rental-region")??config["Cherry:Region"]??"DE-Frankfurt"));

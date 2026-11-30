@@ -30,6 +30,7 @@ public sealed class FakeInfrastructure : IInfrastructure
     public List<RentalLocation> RentalLocations { get; } = [];
     public Task<List<RentalLocation>> Locations(CancellationToken ct) => Task.FromResult(RentalLocations.ToList());
     public int Rents, Deletes, Starts, Stops;
+    public bool FailDelete;
     public bool FailRentAfterCreating, FailStartAfterCreating, FailInventory;
     public TaskCompletionSource? InventoryEntered,InventoryBlock;
     public bool RejectRent;
@@ -77,7 +78,7 @@ public sealed class FakeInfrastructure : IInfrastructure
         if (FailStartAfterCreating) throw new IOException("Lost SSH response"); return Task.CompletedTask;
     }
     public Task Stop(string id, string ip, string instance, CancellationToken ct) { ArchiveOrder.Add("stop");Stops++; Containers.RemoveAll(c => c.Id == instance); return Task.CompletedTask; }
-    public Task Delete(string id, CancellationToken ct) { Deletes++; Host = null; return Task.CompletedTask; }
+    public Task Delete(string id, CancellationToken ct) { Deletes++; if(FailDelete)throw new IOException("Cherry temporarily unavailable"); Host = null; return Task.CompletedTask; }
     public Task<string> Logs(string id, string ip, string instance, CancellationToken ct) => Task.FromResult(LogText);
     public Task<string> Command(string id, string ip, Instance inst, string command, CancellationToken ct) {Commands.Add(command);InstanceCommands.Add((inst.Id,command));if(FailCommandsFor.Contains(inst.Id))throw new IOException("RCON unavailable");return Task.FromResult("response");}
     public Dictionary<(string,string),string> Configurations=[];

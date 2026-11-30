@@ -62,6 +62,7 @@ public sealed partial class PoolCoordinator
         {
             if(providerChanging || state.Provider!="respawn")throw new InvalidOperationException("Сначала выберите RespawnHost.");
             if(Existing(user,request.RequestId) is {} old)return View(old);
+            if(api.Pending)throw new InvalidOperationException("Заказ уже отправлен или требует сверки в панели RespawnHost. Не повторяйте аренду.");
             store.Save("respawn-plan-"+user.Id,new RespawnAllocation(plan.Id,plan.MemoryMb,plan.HourlyPrice,request.Region));
             var settings=request.Settings??new ServerSettingsRequest("Squad · "+user.Name,"",Defaults(user).Mods,100);
             return Start(user,new(request.RequestId,settings.Name,settings.Password,settings.Mods,settings.MaxPlayers,StartLayer:settings.StartLayer));

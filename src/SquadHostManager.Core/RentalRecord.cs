@@ -7,6 +7,9 @@ public sealed record RateSample(DateTimeOffset At, decimal Rate);
 public sealed record RentalRecord
 {
     public RentalRecord Copy() => this with { Rates = Rates.ToList() };
+    public string? Renter {get;set;}
+    public decimal? ConfirmedHourlyRate {get;set;}
+    public DateTimeOffset? CancellationRequestedAt {get;set;}
     public bool EstimateIncomplete { get; set; }
     public string Id { get; set; } = "";
     public string? Model { get; set; }

@@ -5,7 +5,7 @@ using SquadHostManager.Core;
 namespace SquadHostManager.Service;
 internal sealed class RespawnAllocationDeletedException() : IOException("Сервер удалён в панели RespawnHost. Создайте новую аренду.") { }
 public sealed class RespawnApiException(System.Net.HttpStatusCode status,string? detail=null):InvalidOperationException($"RespawnHost: HTTP {(int)status}. "+(detail??"Проверьте состояние в панели перед повтором."))
-{public System.Net.HttpStatusCode StatusCode{get;}=status;}
+{public System.Net.HttpStatusCode StatusCode{get;}=status; public bool RegionSoldOut => StatusCode == System.Net.HttpStatusCode.ServiceUnavailable && detail == "REGION_SOLD_OUT";}
 
 public sealed partial class RespawnHost(Store store,IConfiguration config,HttpClient? transport=null,Func<string,CancellationToken,Task<IRespawnInstallMonitor>>? monitorFactory=null):IDisposable
 {
@@ -118,7 +118,7 @@ public sealed partial class RespawnHost(Store store,IConfiguration config,HttpCl
         // Never retry a paid POST: timeout/unknown reply leaves the order blocked for reconciliation.
         JsonElement response;
         try{response=await Send(HttpMethod.Post,"/api/v1/servers/rent",new{game_short="squad",plan_id=request.PlanId,region=request.Region,billing_mode="hourly",instance_count=1,performance_tier="performance"},ct);}
-        catch(RespawnApiException error) when(error.StatusCode is System.Net.HttpStatusCode.BadRequest or System.Net.HttpStatusCode.PaymentRequired or System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.UnprocessableEntity or System.Net.HttpStatusCode.TooManyRequests)
+        catch(RespawnApiException error) when(error.RegionSoldOut || error.StatusCode is System.Net.HttpStatusCode.BadRequest or System.Net.HttpStatusCode.PaymentRequired or System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.UnprocessableEntity or System.Net.HttpStatusCode.TooManyRequests)
         {
             store.Save("respawn-order-"+request.RequestId,"rejected");store.Save("respawn-order-error-"+request.RequestId,error.Message);store.Delete("respawn-pending-order");throw;
         }

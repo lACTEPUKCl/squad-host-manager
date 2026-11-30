@@ -15,12 +15,12 @@ public record UserAccessView(string Id, string Name, bool IsAdmin, bool HasKey, 
 public record AccessGrant(UserAccessView User, string Key);
 public record SessionResponse(string Token, string UserId, string Name, bool IsAdmin);
 public record StartRequest(Guid RequestId, string Name, string? Password, string Mods, int MaxPlayers = 100, string? InstanceId = null, string? StartLayer = null);
-public record StopRequest(Guid RequestId, bool ReleaseIfLast = false, string? InstanceId = null);
+public record StopRequest(Guid RequestId, bool ReleaseIfLast = false, string? InstanceId = null, bool SkipArchive = false);
 public record ServerSettingsRequest(string Name, string? Password, string Mods, int MaxPlayers, string? StartLayer = null);
 public record CommandRequest(string Command);
 public record RestartRequest(Guid RequestId);
 public record InviteRequest(int Uses = 1);
-public record HostView(string? Id, string? Ip, string Phase, string? Error, string? RentedByName = null, string? ConnectedByName = null, RentalRecord? Rental = null, bool Verified = false, HostStartupView? Startup = null);
+public record HostView(string? Id, string? Ip, string Phase, string? Error, string? RentedByName = null, string? ConnectedByName = null, RentalRecord? Rental = null, bool Verified = false, HostStartupView? Startup = null, DateTimeOffset? LeaseEnd = null);
 public record InstanceView(string Id, string OwnerId, string OwnerName, string Name, int Slot,
     PortSet Ports, string Phase, bool IsMine, string? Error, string? GameState = null, double? DownloadPercent = null, int MaxPlayers = 100, string Mods = "", DateTimeOffset? StartedAt = null, int? QueuePosition = null, string? Password = null, string StartLayer = "", string? ProgressKey = null,string? Address=null);
 public record PoolView(HostView Host, List<InstanceView> Instances, bool CanRelease, bool Busy, string? LastEvent, bool CanStart = true, bool ReleaseEnabled = true, List<RentalRecord>? RentalHistory = null, int CpuCapacity = 16,int? OccupiedServers=null,int? OtherActiveServers=null,int? OtherStoppingServers=null,bool CanRent=false);
@@ -49,7 +49,8 @@ public record PortSet(int Game, int Query, int Rcon, int Beacon)
 public record RentalLocation(string Slug, string Name, int Available, decimal? HourlyPrice, string? Currency, int? PrebuiltId = null, int? Cores = null, int? Threads = null, string? Memory = null, string? Storage = null, string? Network = null, string? Traffic = null);
 public record RentalLocationRequest(string Region);
 
-public record RentHostRequest(Guid RequestId, string Region, decimal HourlyPrice, string Currency, int PrebuiltId);
+public record RentHostRequest(Guid RequestId, string Region, decimal HourlyPrice, string Currency, int PrebuiltId, int Hours = 4);
+public record ExtendLeaseRequest(string HostId, DateTimeOffset ExpectedEnd);
 
 public record HostStageEvent(DateTimeOffset At, string Stage);
 public record HostStartupView(string Stage, DateTimeOffset StartedAt, DateTimeOffset UpdatedAt, string? ProviderState, List<HostStageEvent> Events, string? Error = null, double? DownloadPercent = null);

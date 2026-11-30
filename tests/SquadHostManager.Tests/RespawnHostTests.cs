@@ -6,6 +6,20 @@ using SquadHostManager.Service;
 namespace SquadHostManager.Tests;
 public class RespawnHostTests
 {
+    [Theory]
+    [InlineData("REGION_SOLD_OUT", false)]
+    [InlineData("Temporary outage", true)]
+    public async Task UnavailableRentalKeepsPendingOnlyWhenOutcomeIsUnknown(string message, bool pending)
+    {
+        using var fixture = new Fixture();
+        using var http = new HttpClient(new Handler(r => r.Method == HttpMethod.Get
+            ? Json("""[{"id":1070,"memory":8192,"priceHourly":0.13324999}]""")
+            : Json(System.Text.Json.JsonSerializer.Serialize(new { message }), HttpStatusCode.ServiceUnavailable)));
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?> { ["Respawn:Token"] = "rsp_" + new string('a',64) }).Build();
+        using var api = new RespawnHost(fixture.Store, config, http);
+        await Assert.ThrowsAsync<RespawnApiException>(() => api.Rent(new(Guid.NewGuid(),1070,.13324999m,"eu"),default));
+        Assert.Equal(pending, api.Pending);
+    }
     [Fact] public async Task ProviderRejectionIncludesBoundedMessageWithoutCredentials()
     {
         using var f=new Fixture();var key="rsp_"+new string('a',64);

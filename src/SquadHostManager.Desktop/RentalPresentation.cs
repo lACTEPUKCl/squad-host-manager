@@ -7,12 +7,19 @@ namespace SquadHostManager.Desktop;
 public partial class MainWindow
 {
     private async void RetryHostClick(object sender,RoutedEventArgs e)=>await Safe(async()=>{await Post<OperationView>("api/admin/prepare",new RestartRequest(Guid.NewGuid()));await Refresh();});
+    private async void ExtendLeaseClick(object sender,RoutedEventArgs e)=>await Safe(async()=>{if(pool?.Host is {Id:{} id,LeaseEnd:{} end} && Confirm(L("leaseExtend")+" · "+Money(pool.Host.Rental?.HourlyRate,pool.Host.Rental?.Currency),L("leaseExtend"))){await Post<DateTimeOffset>("api/lease/extend",new ExtendLeaseRequest(id,end));await Refresh();}});
+    private async void RetryArchiveClick(object sender,RoutedEventArgs e)=>await Safe(async()=>{await Post<OperationView>("api/stop",new StopRequest(Guid.NewGuid(),true,RequiredMine().Id));await Refresh();});
+    private async void SkipArchiveClick(object sender,RoutedEventArgs e)=>await Safe(async()=>{if(Confirm(L("leaseSkip"),L("release"))){await Post<OperationView>("api/stop",new StopRequest(Guid.NewGuid(),true,RequiredMine().Id,true));await Refresh();}});
+    private string Money(decimal? amount,string? currency)=>amount is {} n?n.ToString("0.000")+" "+(currency??"?"):L("rentalUnknown");
     private readonly DownloadEstimate hostDownloadEstimate = new();
     private void RenderRental()
     {
         if(pool==null)return;
         RentalCities.IsEnabled=pool.Host.Id==null && !pool.Busy;
         var h=pool.Host;var r=h.Rental;var now=DateTimeOffset.UtcNow;
+        LeaseDeadline.Text=h.LeaseEnd is {} end ? L("leaseEnds",end.ToLocalTime().ToString("g")) : "";
+        ExtendLeaseButton.Visibility=h.LeaseEnd>now && (session?.IsAdmin==true || session?.Name==h.RentedByName)?Visibility.Visible:Visibility.Collapsed;
+        RetryArchiveButton.Visibility=SkipArchiveButton.Visibility=hostingProvider?.Selected=="cherry" && Mine?.Error?.Contains("Не удалось сохранить логи")==true?Visibility.Visible:Visibility.Collapsed;
         var rentalVisibility=h.Id==null ? Visibility.Visible : Visibility.Collapsed;
         RentalHistoryPanel.Visibility=session?.IsAdmin==true?rentalVisibility:Visibility.Collapsed;
         var showHistory=RentalHistoryPanel.Visibility==Visibility.Visible;
@@ -56,7 +63,7 @@ public partial class MainWindow
         RentalDescription.Text=r==null?L("rentalNoData"):(h.Id==null ? L("lastRental")+"\n" : "")+string.Join(" · ",new[]{r.Model,r.Cores is {} cores ? L("rentalCores",cores) : null,r.Memory,r.Storage,r.Location}.Where(s=>!string.IsNullOrWhiteSpace(s))) + "\n"+L("rentalId",r.Id)+(h.Id!=null && h.Ip!=null?" · "+h.Ip:"");
         var capacity=h.Id==null?0:pool.CpuCapacity;
         RentalCapacity.Text=h.Id==null?L("rentalSlotsUnavailable"):L("rentalSlots",occupied,Math.Max(0,capacity-occupied),capacity)+"\n"+L("rentalSlotHelp");
-        string Money(decimal? amount,string? currency)=>amount is {} n?n.ToString("0.000")+" "+(currency??"?"):L("rentalUnknown");
+
         var activeRate=h.Id==null?0:r?.HourlyRate;
         var cost=r?.Estimate(now);
         RentalCosts.Text=L("rentalRate",Money(activeRate,r?.Currency));
@@ -71,7 +78,7 @@ public partial class MainWindow
         var history=pool.RentalHistory??[];
         RentalTotals.Text=L("rentalTotals",string.Join(" · ",history.GroupBy(r=>r.Currency).Select(g=>g.Any(r=>r.Estimate(now)==null)?(g.Key??"?")+": "+L("rentalIncomplete"):Money(g.Sum(r=>r.Estimate(now)??0),g.Key))));
         if(history.Count==0)RentalTotals.Text=L("rentalNoHistory");
-        RentalHistoryText.Text=string.Join("\n\n",history.OrderByDescending(r=>r.StartedAt).Select(r=>r.Id+" · "+r.Model+" · "+r.Location+"\n"+L(r.EndedAt==null?"rentalOngoing":"hostCancelled")+" · "+L("rentalEstimate",Money(r.Estimate(now),r.Currency))));
+        RentalHistoryText.Text=string.Join("\n\n",history.OrderByDescending(r=>r.StartedAt).Select(r=>r.Id+" · "+r.Model+" · "+r.Location+"\n"+L(r.EndedAt==null?"rentalOngoing":"hostCancelled")+" · "+L("rentalEstimate",Money(r.Estimate(now),r.Currency))+(r.Renter==null?"":"\n"+r.Renter+" · "+Money(r.ConfirmedHourlyRate,r.Currency)+" / "+L("hourUnit"))+(r.CancellationRequestedAt is {} requested?"\n"+L("leaseCancelRequested",requested.ToLocalTime().ToString("g")):"")+(r.EndedAt is {} ended?"\n"+L("hostCancelled")+" · "+ended.ToLocalTime().ToString("g"):"")));
         if(h.Id==null)RenterStatus.Text="";
         RenderOffer();
     }
@@ -95,8 +102,9 @@ public partial class MainWindow
     {
         if(RentalCities.SelectedItem is not LocationRow row || row.Value.HourlyPrice==null || row.Value.PrebuiltId==null)throw new InputException(L("offerChooseCity"));
         var offer=row.Value;
-        if(!Confirm(L("confirmRentHost",offer.Name,offer.HourlyPrice.Value.ToString("0.000"),offer.Currency),L("rentHost")))return;
-        await Post<OperationView>("api/rent",new RentHostRequest(Guid.NewGuid(),offer.Slug,offer.HourlyPrice.Value,offer.Currency!,offer.PrebuiltId.Value));
+        var hours=int.Parse(((ComboBoxItem)LeaseHours.SelectedItem).Content.ToString()!);
+        if(!Confirm(L("leaseTerms",DateTimeOffset.Now.AddHours(hours).ToString("g"),Money(hours*offer.HourlyPrice,offer.Currency))+"\n"+L("confirmRentHost",offer.Name,offer.HourlyPrice.Value.ToString("0.000"),offer.Currency),L("rentHost")))return;
+        await Post<OperationView>("api/rent",new RentHostRequest(Guid.NewGuid(),offer.Slug,offer.HourlyPrice.Value,offer.Currency!,offer.PrebuiltId.Value,hours));
         await Refresh();
     });
     private sealed record LocationRow(RentalLocation Value)

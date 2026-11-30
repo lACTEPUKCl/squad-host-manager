@@ -27,3 +27,7 @@
 Игровые контейнеры продолжают работать, пока координатор обновляется. Резервное копирование живой БД простым `cp pool.db` без WAL запрещено; используйте SQLite backup или останавливайте сервис.
 
 `Cherry__DisableRelease=true` запрещает прекращение аренды на время проверки. Отключение собственного Squad с `releaseIfLast=false` остаётся доступным; хост продолжает оплачиваться. На тестовом развёртывании эта блокировка включена.
+
+### Independent Cherry lease monitor (Linux)
+
+For installations under `/opt/squad-host-manager`, install the two `squad-cherry-watch.*` units from this directory into `/etc/systemd/system/`. Run `systemctl daemon-reload` and `systemctl enable --now squad-cherry-watch.timer`. Enable the owner's Discord webhook in the Cherry pool. The timer checks overdue leases against Cherry once a minute even if the coordinator container is down. It needs read access to the pool database and Cherry token. Alerts repeat at most once per hour after successful delivery. Check failures with `journalctl -u squad-cherry-watch.service`. If the entire VPS is offline, the timer is offline too.

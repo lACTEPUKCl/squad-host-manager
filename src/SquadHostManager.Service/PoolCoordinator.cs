@@ -69,6 +69,7 @@ public sealed partial class PoolCoordinator(Store store, IInfrastructure infra, 
     {
         new Accounts(store).EnsureRentalAccess(user.Id);
         lock(gate) { RequireCherry(); if(Existing(user,request.RequestId) is {} old)return View(old); if(rentalDisabled)throw new InvalidOperationException("Новая аренда отключена владельцем."); }
+        if(request.Hours is <1 or >24)throw new ArgumentException("Choose 1–24 hours.");
         var offer=(await infra.Locations(ct)).Find(r=>r.Slug==request.Region);
         if(offer==null || offer.Available<1 || offer.HourlyPrice!=request.HourlyPrice || offer.Currency!=request.Currency || offer.PrebuiltId!=request.PrebuiltId)throw new InvalidOperationException("Цена или наличие изменились. Обновите список городов.");
         lock(gate)
@@ -171,6 +172,9 @@ public sealed partial class PoolCoordinator(Store store, IInfrastructure infra, 
         if(state.Startup!=null)state.Startup=state.Startup with {UpdatedAt=state.HostCheckedAt.Value,ProviderState=host.Rental==null?null:host.Rental.State+" / "+host.Rental.ProviderStatus};
         if (host.Rental is not {} record) return;
         var previous = state.Rentals.Find(r => r.Id == host.Id);
+        record.Renter=previous?.Renter??state.RentedByName;
+        record.ConfirmedHourlyRate=previous?.ConfirmedHourlyRate??store.Load<RentHostRequest>("rental-quote-"+state.Marker)?.HourlyPrice;
+        record.CancellationRequestedAt=previous?.CancellationRequestedAt;
         if (previous != null)
         {
             record.Rates = previous.Rates.ToList(); record.EstimateIncomplete=previous.EstimateIncomplete;
@@ -185,7 +189,7 @@ public sealed partial class PoolCoordinator(Store store, IInfrastructure infra, 
         if(state.Rentals.Find(r=>r.Id==state.HostId) is {} record) { record.EndedAt=DateTimeOffset.UtcNow;record.EndTimeEstimated=estimated;record.State="cancelled"; }
         state.HostReachable=false;state.HostCheckedAt=DateTimeOffset.UtcNow;
     }
-    private void Save() { if (state.HostId == null && state.HostPhase == "empty") { state.RentedByName = null; state.ConnectedByName = null; } RecordParticipants(); store.Save(stateKey, state); Changed?.Invoke(); }
+    private void Save() { if (state.HostId == null && state.HostPhase == "empty") { state.OrderSentAt=null;state.OrderOwnerId=null;state.RentedByName = null; state.ConnectedByName = null; } RecordParticipants(); store.Save(stateKey, state); Changed?.Invoke(); }
     private void RecordParticipants()
     {
         RefreshManagedCosts();
@@ -213,7 +217,7 @@ public sealed partial class PoolCoordinator(Store store, IInfrastructure infra, 
             if(!user.IsAdmin && rental!=null)rental=rental with{ProviderAmount=null,Rates=[]};
             var error=store.Load<string>("last-rental-error-"+state.Provider+"-"+user.Id)??(user.IsAdmin?state.HostError:(state.HostPhase=="unavailable"?"Хост недоступен":null));
             var startup=state.Startup is {} current?current with{Events=current.Events.ToList(),Error=user.IsAdmin?current.Error:null}:null;
-            var host=new HostView(state.HostId,state.Ip,state.HostPhase,error,state.RentedByName,state.ConnectedByName,rental,state.HostCheckedAt is {} checkedAt && DateTimeOffset.UtcNow-checkedAt<TimeSpan.FromSeconds(60) && state.HostReachable,startup);
+            var host=new HostView(state.HostId,state.Ip,state.HostPhase,error,state.RentedByName,state.ConnectedByName,rental,state.HostCheckedAt is {} checkedAt && DateTimeOffset.UtcNow-checkedAt<TimeSpan.FromSeconds(60) && state.HostReachable,startup,CurrentLease?.End);
             var instances=state.Instances.Where(i=>user.IsAdmin || i.OwnerId==user.Id).Select(i=>new InstanceView(i.Id,i.OwnerId,i.OwnerName,i.Name,i.Slot,i.Ports,i.Phase,i.OwnerId==user.Id,i.Error,i.GameState,i.DownloadPercent,i.MaxPlayers,i.Mods,i.StartedAt,QueuePosition(i.Id),i.OwnerId==user.Id?i.Password:null,i.StartLayer,i.ProgressKey,i.Address)).ToList();
             var pending=providerChanging || state.Operations.Any(o=>o.Phase is "queued" or "running");
             var canRent=!providerChanging && (state.Provider=="respawn" || !rentalDisabled) && new Accounts(store).CanRent(user.Id);
@@ -278,7 +282,7 @@ public sealed partial class PoolCoordinator(Store store, IInfrastructure infra, 
             if (inst?.Phase == "stopped") throw new InvalidOperationException("Сервер уже отключён.");
             if (inst == null && !(request.ReleaseIfLast && Snapshot(user).CanRelease)) throw new InvalidOperationException("У вас нет активного сервера или права завершить аренду.");
             if (state.Operations.Any(o => o.InstanceId == (inst == null ? "" : inst.Id) && o.Kind == "stop" && o.Phase is "queued" or "running")) throw new InvalidOperationException("Отключение уже выполняется.");
-            var op = new Operation { Id = request.RequestId.ToString("N"), UserId = user.Id, InstanceId = inst?.Id ?? "", Kind = "stop", Release = request.ReleaseIfLast };
+            var op = new Operation { Id = request.RequestId.ToString("N"), UserId = user.Id, InstanceId = inst?.Id ?? "", Kind = "stop", ExpectedHostId=state.HostId, SkipArchive=request.SkipArchive && state.Provider=="cherry" && request.ReleaseIfLast && inst?.ArchivePending==true, Release = request.ReleaseIfLast };
             if (inst != null) { inst.RecoveryNeeded=false; inst.Phase = "stopping"; inst.GameState = null; inst.DownloadPercent = null; }
             state.Operations.Add(op); Save(); return View(op);
         }
@@ -310,6 +314,7 @@ public sealed partial class PoolCoordinator(Store store, IInfrastructure infra, 
         await worker.WaitAsync(ct);
         try
         {
+            if(await MaintainCherryLease(ct))return;
             Operation? op;
             lock (gate) { op = state.Operations.FirstOrDefault(o => o.Phase is "queued" or "running"); if (op == null) return; op.Phase = "running"; Save(); }
             try
@@ -327,6 +332,8 @@ public sealed partial class PoolCoordinator(Store store, IInfrastructure infra, 
                 {
                     op.Phase = "failed"; op.Error = e.Message;if(op.Kind is "rent" or "prepare")Notify(op.UserId,"noticeHostFailed",null,"Cherry "+state.HostId);
                     if(state.Startup?.Stage is not (null or "hostReady")) { HostProgress("hostFailed"); state.Startup=state.Startup! with {Error=e.Message}; state.HostError=e.Message; }
+                    if(op.Kind is "start" or "rent" or "prepare" && CurrentLease is { GameStartAttempted:false } lease && !releaseDisabled && !state.Operations.Any(o=>o.Phase=="queued" && o.Kind is "start" or "prepare"))
+                    {lease.Closing=true;state.HostPhase="deleting";}
                     var inst = state.Instances.Find(i => i.Id == op.InstanceId);
                     // Failed starts retain reservations: Docker may already have started.
                     if (inst != null && inst.Phase != "stopped") { inst.Phase = "error"; inst.Error = e.Message; }
@@ -353,14 +360,27 @@ public sealed partial class PoolCoordinator(Store store, IInfrastructure infra, 
             {
                 if (state.HostPhase is "ordering" or "order-uncertain") throw new InvalidOperationException("Результат предыдущего заказа неизвестен. Проверьте Cherry; повторный заказ заблокирован.");
                 new Accounts(store).EnsureRentalAccess(operation.UserId);
-                lock (gate) { state.HostPhase = "ordering"; state.HostError = null; state.RentedByName = operation.RenterName ?? state.Instances.FirstOrDefault(i => i.Id == operation.InstanceId)?.OwnerName; state.ConnectedByName = null; Save(); }
+                lock (gate) { state.OrderSentAt=DateTimeOffset.UtcNow; state.OrderOwnerId=operation.UserId; state.HostPhase = "ordering"; state.HostError = null; state.RentedByName = operation.RenterName ?? state.Instances.FirstOrDefault(i => i.Id == operation.InstanceId)?.OwnerName; state.ConnectedByName = null; Save(); }
                 if(track)HostProgress("hostOrdering");
                 try { host = await infra.Rent(state.Marker, ct); }
                 catch (RentalRejectedException e) { lock (gate) { state.HostPhase = "empty"; state.HostError = e.Message; Save(); } throw; }
                 catch { lock (gate) { state.HostPhase = "order-uncertain"; state.HostError = "Заказ мог быть принят Cherry. Повторная аренда заблокирована до сверки."; Save(); } throw; }
             }
-            lock (gate) { state.HostId = host.Id; ObserveHost(host); state.Ip=host.Ip; state.HostPhase = "provisioning"; Save(); }
+            lock (gate) { state.HostId = host.Id; ObserveHost(host); state.Ip=host.Ip; state.HostPhase = "provisioning";
+            if(state.Provider=="cherry")
+            {
+                var hours=store.Load<RentHostRequest>("rental-quote-"+state.Marker)?.Hours??4;
+                state.Lease=new CherryLease{HostId=host.Id,OwnerId=operation.UserId,End=(state.OrderSentAt??DateTimeOffset.UtcNow).AddHours(Math.Clamp(hours,1,24))};
+            }
+            Save(); }
             if(track)HostProgress("providerPreparing");
+        }
+        using var preparationTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        if(CurrentLease is {GameStartAttempted:false} freshLease)
+        {
+            var remaining=freshLease.End-DateTimeOffset.UtcNow;
+            preparationTimeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(remaining.TotalSeconds,0,40*60)));
+            ct=preparationTimeout.Token;
         }
         var deadline = DateTimeOffset.UtcNow.AddMinutes(40);
         while (true)
@@ -436,6 +456,7 @@ public sealed partial class PoolCoordinator(Store store, IInfrastructure infra, 
                 inst.CpuSet=cpuSets[inst.Slot];
                 inst.Phase = "starting"; Save();
             }
+            lock(gate)if(CurrentLease is {} lease){lease.GameStartAttempted=true;Save();}
             await infra.Start(state.HostId!, state.Ip!, inst, ct);
         }
         if(inst.TemplateConfigs is {} configs)
@@ -470,6 +491,7 @@ public sealed partial class PoolCoordinator(Store store, IInfrastructure infra, 
     private async Task StopRemote(Operation op, CancellationToken ct)
     {
         Instance? inst; lock (gate) inst = state.Instances.Find(i => i.Id == op.InstanceId);
+        if(op.ExpectedHostId!=null && state.HostId!=op.ExpectedHostId)throw new InvalidOperationException("Host changed.");
         if (state.HostId == null)
         {
             if (state.HostPhase != "empty") throw new InvalidOperationException("Нельзя подтвердить отсутствие арендованного хоста.");
@@ -486,8 +508,17 @@ public sealed partial class PoolCoordinator(Store store, IInfrastructure infra, 
                     state.Marker = "shm-" + Guid.NewGuid().ToString("N")[..16]; state.LastEvent = "Cherry подтвердил прекращение аренды после восстановления"; Save(); return;
                 }
             }
+            if(CurrentLease is { GameStartAttempted:false } fresh && op.Release && !releaseDisabled)
+            {
+                lock(gate)if(!state.Instances.Any(i=>i!=inst && Occupied(i)) && !state.Operations.Any(o=>o.Kind=="start" && o.Phase=="queued")){fresh.Closing=true;state.HostPhase="deleting";Save();}
+                if(fresh.Closing){await FinishCherryLease(fresh,ct);return;}
+            }
             if (state.Ip == null) throw new InvalidOperationException("Хост пока не готов; повторите отключение после подготовки.");
-            if(inst!=null)await PreserveMatchArchive(inst,op.Id,ct);
+            if(inst!=null && !op.SkipArchive && CurrentLease?.GameStartAttempted!=false)
+            {
+                try { await PreserveMatchArchive(inst,op.Id,ct); }
+                catch(IOException) { lock(gate){inst.ArchivePending=true;Save();} throw; }
+            }
             if (inst != null && inst.Phase != "stopped") await infra.Stop(state.HostId, state.Ip, inst.Id, ct);
         }
         lock (gate)
@@ -495,7 +526,7 @@ public sealed partial class PoolCoordinator(Store store, IInfrastructure infra, 
             if (inst != null) { inst.RecoveryNeeded=false; inst.Phase = "stopped"; inst.Error = null; inst.GameState = null; inst.DownloadPercent = null; Notify(inst.OwnerId,"noticeServerStopped",inst.Id,inst.Name); }
             state.LastStoppedBy = op.UserId; state.LastEvent = "Ваш сервер отключён"; Save();
             if (!op.Release || state.Instances.Any(Occupied) || state.Operations.Any(o => o.Kind == "start" && o.Phase == "queued")) return;
-            state.HostPhase = "deleting"; Save(); // rejects all new starts before remote inspection
+            MarkCancellationRequested();state.HostPhase = "deleting"; Save(); // rejects all new starts before remote inspection
         }
         if (state.HostId == null) return;
         var deletionRequested = false;
@@ -503,6 +534,7 @@ public sealed partial class PoolCoordinator(Store store, IInfrastructure infra, 
         {
             var inventory = await infra.Inventory(state.HostId, state.Ip!, ct);
             if (inventory.Any(i => i.Running)) throw new InvalidOperationException("На хосте есть работающие контейнеры. Аренда сохранена.");
+            lock(gate)if(CurrentLease is {} lease){lease.Closing=true;Save();}
             // A retry after a crash can observe an already deleted host.
             if (await infra.GetHost(state.HostId, ct) != null) { deletionRequested = true; await infra.Delete(state.HostId, ct); }
             for (var attempt = 0; attempt < 20; attempt++)
@@ -516,13 +548,29 @@ public sealed partial class PoolCoordinator(Store store, IInfrastructure infra, 
             }
             throw new InvalidOperationException("Cherry ещё не подтвердил удаление. Новая аренда заблокирована.");
         }
-        catch { lock (gate) { if (!deletionRequested) state.HostPhase = "ready"; state.HostError = deletionRequested ? "Удаление не подтверждено. Запуск заблокирован; требуется сверка." : "Аренда сохранена: нельзя подтвердить, что хост пуст."; Save(); } throw; }
+        catch { lock (gate) { if (!deletionRequested && CurrentLease?.Closing!=true) state.HostPhase = "ready"; state.HostError = deletionRequested ? "Удаление не подтверждено. Запуск заблокирован; требуется сверка." : "Аренда сохранена: нельзя подтвердить, что хост пуст."; Save(); } throw; }
     }
     public async Task Reconcile(CancellationToken ct)
     {
         if (!await worker.WaitAsync(0, ct)) return;
         try
         {
+            if(state.Provider=="cherry" && state.HostId==null && state.HostPhase is "ordering" or "order-uncertain" && state.OrderSentAt is {} sent && state.OrderOwnerId is {} owner)
+            {
+                var found=await infra.FindHost(state.Marker,ct);
+                if(found!=null)lock(gate)
+                {
+                    var hours=store.Load<RentHostRequest>("rental-quote-"+state.Marker)?.Hours??4;
+                    state.HostId=found.Id;state.Ip=found.Ip;ObserveHost(found);
+                    state.Lease=new CherryLease{HostId=found.Id,OwnerId=owner,End=sent.AddHours(hours),Closing=true};
+                    state.HostPhase="deleting";Save();
+                }
+                return;
+            }
+            if(state.Provider=="cherry" && state.HostId is {} pendingId && state.HostPhase is "provisioning" or "deleting" && await infra.GetHost(pendingId,ct)==null)
+            {
+                lock(gate){EndRental(true);state.HostId=null;state.Ip=null;state.Lease=null;state.HostPhase="empty";state.HostError=null;state.Instances.Clear();state.Marker="shm-"+Guid.NewGuid().ToString("N")[..16];Save();}return;
+            }
             if (state.HostId == null || state.Ip == null || state.HostPhase is not ("ready" or "unavailable")) return;
             List<RemoteInstance> inventory;
             try

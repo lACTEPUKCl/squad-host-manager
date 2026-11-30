@@ -1,0 +1,9 @@
+[Unit]
+Description=Check overdue Squad Cherry rentals
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/squad-host-manager/deploy/cherry-lease-watch.py
+StateDirectory=squad-cherry-watch
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
